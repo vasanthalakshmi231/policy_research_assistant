@@ -1,0 +1,28 @@
+
+# Gemini API
+langchain-google-genai
+
+# LangChain
+langchain
+langchain-core
+langchain-community
+langchain-text-splitters
+
+# Agent orchestration
+langgraph
+
+# Vector database
+chromadb
+langchain-chroma
+
+# Web search
+langchain-tavily
+
+# PDF processing
+pypdf
+
+# Environment variables
+python-dotenv
+
+# User interface
+streamlit
