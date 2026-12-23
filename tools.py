@@ -3,90 +3,26 @@ from langchain_chroma import Chroma
 from langchain_core.tools import tool
 from langchain_tavily import TavilySearch
 from dotenv import load_dotenv
+from urllib.parse import urlparse
 
-# Load API keys from .env
 load_dotenv()
 
 from llm import embeddings
 
 
-# ==========================================
-# 1. ChromaDB Configuration
-# ==========================================
+# 1. CHROMADB CONNECTION
 
-CHROMA_FOLDER = "chroma_db"
-COLLECTION_NAME = "central_government_policies"
-
-
-# Connect to existing vector database
 vector_store = Chroma(
-    collection_name=COLLECTION_NAME,
+    collection_name="central_government_policies",
     embedding_function=embeddings,
-    persist_directory=CHROMA_FOLDER
+    persist_directory="chroma_db"
 )
 
 
-# ==========================================
-# 2. Diagnostic Checks
-# ==========================================
-
-def check_chromadb():
-
-    print("\n========== CHROMADB DIAGNOSTICS ==========")
-
-    print("Collection name:", vector_store._collection.name)
-
-    total_documents = vector_store._collection.count()
-
-    print("Total stored chunks:", total_documents)
-
-    if total_documents == 0:
-        print("WARNING: ChromaDB collection is empty!")
-        return
-
-    # Retrieve metadata from ALL stored chunks
-    data = vector_store._collection.get(
-        include=["metadatas"]
-    )
-
-    filenames = {}
-
-    for metadata in data["metadatas"]:
-
-        source = metadata.get("source", "Unknown")
-
-        filenames[source] = filenames.get(source, 0) + 1
-
-    print("\nStored PDF filenames and chunk counts:")
-
-    for filename, count in sorted(filenames.items()):
-
-        print(f"{filename}: {count} chunks")
-
-    print("\nChecking PM-KISAN document:")
-
-    pm_kisan = filenames.get(
-        "PM_KISAN_Operational_Guidelines.pdf", 0
-    )
-
-    print("PM-KISAN chunks:", pm_kisan)
-
-    if pm_kisan == 0:
-        print("PM-KISAN PDF is NOT present in the current collection.")
-    else:
-        print("PM-KISAN PDF is present in the current collection.")
-
-    print("==========================================\n")
-
-
-# ==========================================
-# 3. Policy Document Mapping
-# ==========================================
+# 2. POLICY DOCUMENT MAPPING
 
 POLICY_DOCUMENTS = {
-
     "pm-kisan": ["PM_KISAN_Operational_Guidelines.pdf"],
-
     "pm kisan": ["PM_KISAN_Operational_Guidelines.pdf"],
 
     "startup india": [
@@ -95,41 +31,13 @@ POLICY_DOCUMENTS = {
         "Startup_India_Revised_Recognition_Notification_2026.pdf"
     ],
 
-    "education": [
-        "National_Education_Policy_2020.pdf"
-    ],
+    "education": ["National_Education_Policy_2020.pdf"],
+    "health": ["National Health Policy 2017 (English).pdf"],
+    "mission shakti": ["Mission_Shakti_Guidelines_2022.pdf"],
 
-    "national education policy": [
-        "National_Education_Policy_2020.pdf"
-    ],
+    "electricity": ["Draft_National_Electricity_Policy_2026.pdf"],
 
-    "health": [
-        "National Health Policy 2017 (English).pdf"
-    ],
-
-    "health policy": [
-        "National Health Policy 2017 (English).pdf"
-    ],
-
-    "mission shakti": [
-        "Mission_Shakti_Guidelines_2022.pdf"
-    ],
-
-    "electricity": [
-        "Draft_National_Electricity_Policy_2026.pdf"
-    ],
-
-    "electricity policy": [
-        "Draft_National_Electricity_Policy_2026.pdf"
-    ],
-
-    "pmay": [
-        "PMAY_Urban_2_Operational_Guidelines_2024.pdf"
-    ],
-
-    "pmay urban": [
-        "PMAY_Urban_2_Operational_Guidelines_2024.pdf"
-    ],
+    "pmay": ["PMAY_Urban_2_Operational_Guidelines_2024.pdf"],
 
     "skill development": [
         "National_Policy_Skill_Development_Entrepreneurship_2015.pdf",
@@ -146,195 +54,119 @@ POLICY_DOCUMENTS = {
 }
 
 
-# ==========================================
-# 4. Identify Policy Documents
-# ==========================================
+# 3. IDENTIFY DOCUMENTS
 
-def identify_policy_documents(query: str):
+def identify_policy_documents(query):
 
-    query_lower = query.lower()
+    query = query.lower()
 
-    matched_documents = []
-
-    for keyword, filenames in POLICY_DOCUMENTS.items():
-
-        if keyword in query_lower:
-
-            for filename in filenames:
-
-                if filename not in matched_documents:
-                    matched_documents.append(filename)
-
-    return matched_documents
+    return list(dict.fromkeys(
+        filename
+        for keyword, filenames in POLICY_DOCUMENTS.items()
+        if keyword in query
+        for filename in filenames
+    ))
 
 
-# ==========================================
-# 5. Policy Search Tool (RAG)
-# ==========================================
+# 4. RAG SEARCH TOOL
 
 @tool
 def search_policy_documents(query: str) -> str:
-    """
-    Search Central Government policy documents.
-
-    Identify relevant policy documents and retrieve
-    information about objectives, eligibility, benefits
-    and provisions.
-    """
+    """Search Central Government policy PDFs using ChromaDB."""
 
     matched_documents = identify_policy_documents(query)
 
     print("\nMatched policy documents:", matched_documents)
 
-    # Search identified policy documents
+    search_args = {"k": 5}
+
     if matched_documents:
+        search_args["filter"] = {
+            "source": {"$in": matched_documents}
+        }
 
-        results = vector_store.similarity_search_with_score(
-            query,
-            k=5,
-            filter={
-                "source": {"$in": matched_documents}
-            }
-        )
-
-    else:
-
-        # Search all policy documents
-        results = vector_store.similarity_search_with_score(
-            query,
-            k=5
-        )
+    results = vector_store.similarity_search_with_score(
+        query, **search_args
+    )
 
     if not results:
+        return "No relevant information found in policy documents."
 
-        return "No relevant information found in the policy documents."
-
-    response = []
-
-    for document, score in results:
-
-        source = document.metadata.get(
-            "source", "Unknown document"
-        )
-
-        page = document.metadata.get(
-            "page", "Unknown"
-        )
-
-        if isinstance(page, int):
-            page += 1
-
-        result_text = f"""
-Source: {source}
-Page: {page}
-Distance Score (lower is better): {score:.4f}
-
+    return "\n\n".join(
+        f"""
+Source: {doc.metadata.get('source', 'Unknown')}
+Page: {doc.metadata.get('page', 'Unknown') + 1 if isinstance(doc.metadata.get('page'), int) else 'Unknown'}
 Content:
-{document.page_content}
+{doc.page_content}
 """
-
-        response.append(result_text)
-
-    return "\n\n------------------------------\n\n".join(response)
+        for doc, score in results
+    )
 
 
-# ==========================================
-# 6. Tavily Web Search Configuration
-# ==========================================
+# 5. OFFICIAL WEB SEARCH
+
+OFFICIAL_DOMAINS = [
+    "pmindia.gov.in",
+    "pib.gov.in",
+    "india.gov.in",
+    "indiabudget.gov.in",
+    "cabsec.gov.in",
+    "agricoop.gov.in",
+    "education.gov.in",
+    "mohua.gov.in"
+]
 
 tavily_search = TavilySearch(
-    max_results=5,
+    max_results=10,
     topic="general"
 )
 
 
-# ==========================================
-# 7. Web Search Tool
-# ==========================================
+def is_official_source(url):
 
-@tool
-def web_search(query: str) -> str:
-    """
-    Search the internet for Central Government policies,
-    schemes and other information not sufficiently
-    available in the uploaded policy documents.
-    """
+    domain = urlparse(url).hostname or ""
 
-    print("\nWeb Search Tool: Searching the internet...")
-
-    results = tavily_search.invoke({
-        "query": query
-    })
-
-    formatted_results = []
-
-    # Include the direct answer if Tavily provides one
-    answer = results.get("answer")
-
-    if answer:
-        formatted_results.append(
-            f"Search Summary:\n{answer}"
-        )
-
-    # Format individual search results
-    for item in results.get("results", []):
-
-        formatted_results.append(
-            f"""
-Title: {item.get('title', 'Unknown')}
-
-URL: {item.get('url', 'Unknown')}
-
-Content:
-{item.get('content', 'No content available')}
-"""
-        )
-
-    if not formatted_results:
-        return "No relevant web search results found."
-
-    return "\n\n------------------------------\n\n".join(
-        formatted_results
+    return any(
+        domain.lower() == official
+        or domain.lower().endswith("." + official)
+        for official in OFFICIAL_DOMAINS
     )
 
 
-# ==========================================
-# 8. Test Retrieval and Web Search
-# ==========================================
+# 6. WEB SEARCH TOOL
+
+@tool
+def web_search(query: str) -> str:
+    """Search official Government of India websites."""
+
+    print("\nWeb Search Tool: Searching official websites...")
+
+    try:
+        results = tavily_search.invoke({
+            "query": query,
+            "include_domains": OFFICIAL_DOMAINS
+        })
+
+        return "\n\n".join(
+            f"Title: {item.get('title')}\n"
+            f"URL: {item.get('url')}\n"
+            f"Content: {item.get('content')}"
+            for item in results.get("results", [])
+            if is_official_source(item.get("url", ""))
+        ) or "No relevant official government sources found."
+
+    except Exception as e:
+        return f"Web search failed: {e}"
+
+
+# 7. TEST
 
 if __name__ == "__main__":
 
-    # Check ChromaDB
-    check_chromadb()
+    print("Total ChromaDB chunks:", vector_store._collection.count())
 
-    # Test PDF retrieval
-    test_queries = [
-        "What are the objectives of the PM-KISAN scheme?",
-        "What are the objectives of National Education Policy 2020?",
-        "What are the objectives of Mission Shakti?",
-        "What are the benefits provided under PMAY Urban 2.0?",
-        "What are the objectives of Startup India?"
-    ]
-
-    for query in test_queries:
-
-        print("\n" + "=" * 70)
-        print("QUESTION:", query)
-        print("=" * 70)
-
-        result = search_policy_documents.invoke(
-            {"query": query}
-        )
-
-        print(result)
-
-    # Test Tavily Web Search independently
-    print("\n" + "=" * 70)
-    print("TESTING TAVILY WEB SEARCH")
-    print("=" * 70)
-
-    web_result = web_search.invoke({
-        "query": "Latest Central Government schemes in India"
+    result = search_policy_documents.invoke({
+        "query": "What are the objectives of PM-KISAN?"
     })
 
-    print(web_result)
+    print(result)
